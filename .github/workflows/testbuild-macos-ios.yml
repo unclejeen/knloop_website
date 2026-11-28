@@ -92,7 +92,7 @@ jobs:
         with: { node-version: "22", cache: "pnpm" }
       - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8
         with: { targets: aarch64-apple-darwin }
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry
@@ -175,7 +175,7 @@ jobs:
             echo "Then open it normally. Repeat for the next build."
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - uses: actions/upload-artifact@v5
+      - uses: actions/upload-artifact@v7
         with:
           name: macos-testbuild
           if-no-files-found: error
@@ -216,7 +216,7 @@ jobs:
         with: { node-version: "22", cache: "pnpm" }
       - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8
         with: { targets: aarch64-apple-ios }
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry
@@ -238,15 +238,14 @@ jobs:
           sed -i '' "s/^version = \".*\"/version = \"$VERSION\"/" src-tauri/Cargo.toml
           grep -m1 '^version' src-tauri/Cargo.toml
 
-      - name: Build the frontend and the MCP bundle first
-        # tauri ios build builds the AppInterface - which resolves bundle.resources -
-        # BEFORE it runs build.beforeBuildCommand, so resources/mcp-server has to exist
-        # already or the command dies with
-        #   "failed to get resource: resource path 'resources/mcp-server' doesn't exist"
-        # (observed on run 37505603236). pnpm bundle-mcp is what creates that directory;
-        # pnpm build fills build.frontendDist. Desktop tauri build does not need this
-        # because it runs beforeBuildCommand before it touches the bundler.
-        run: pnpm build && pnpm bundle-mcp
+      - name: Build the frontend first
+        # tauri ios build builds the AppInterface - which resolves bundle.resources and
+        # bundle.externalBin - BEFORE it runs build.beforeBuildCommand, so build.frontendDist
+        # has to exist already (observed on run 37505603236 as "failed to get resource:
+        # resource path ... doesn't exist"). pnpm build fills it. The sidecar needs nothing
+        # here: tauri.ios.conf.json declares bundle.externalBin empty, because an iOS
+        # bundle carries no sidecar (knloop scripts/stage-mcp-sidecar.mjs).
+        run: pnpm build
 
       - name: Show the Xcode that will build this
         run: |
@@ -331,7 +330,7 @@ jobs:
             echo "pick your personal Team under Signing & Capabilities, then Cmd+R (also 7 days)."
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - uses: actions/upload-artifact@v5
+      - uses: actions/upload-artifact@v7
         with:
           name: ios-testbuild
           if-no-files-found: error

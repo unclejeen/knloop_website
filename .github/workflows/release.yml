@@ -13,8 +13,8 @@ name: Release (Linux + Windows + Android, built from unclejeen/knloop)
 #   TAURI_KEY_PASSWORD           that key's password
 # Optional, Android (the job enables itself when ANDROID_KEYSTORE_BASE64 exists):
 #   ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD
-# Microsoft Store MSIX (built on EVERY run; these repository VARIABLES make it submittable -
-# without them the package carries the development identity and cannot be submitted):
+# Microsoft Store MSIX (built only when these repository VARIABLES are set; without them
+# the package would carry the development identity, which Partner Center rejects at upload):
 #   MSSTORE_IDENTITY_NAME, MSSTORE_PUBLISHER, MSSTORE_PUBLISHER_DISPLAY_NAME, MSSTORE_DISPLAY_NAME
 # Optional, Windows Authenticode (unsigned builds still publish):
 #   WINDOWS_CODE_SIGNING_CERTIFICATE, WINDOWS_CODE_SIGNING_CERTIFICATE_PASSWORD
@@ -145,7 +145,7 @@ jobs:
           canonicalize rpm      '*.rpm'             "knloop_${VERSION}_linux-x86_64.rpm"
           ls -1 "$BUNDLE/deb" "$BUNDLE/rpm"
 
-      - uses: actions/upload-artifact@v5
+      - uses: actions/upload-artifact@v7
         with:
           name: linux-bundles
           if-no-files-found: error
@@ -173,7 +173,7 @@ jobs:
         with: { node-version: "22", cache: "pnpm" }
       - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8
         with: { targets: x86_64-pc-windows-msvc }
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: |
             ~\.cargo\registry
@@ -181,7 +181,7 @@ jobs:
             src-tauri\target
           key: ${{ runner.os }}-release-cargo-x86_64-pc-windows-msvc-${{ hashFiles('src-tauri/Cargo.lock') }}
           restore-keys: ${{ runner.os }}-release-cargo-x86_64-pc-windows-msvc-
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: ~\AppData\Local\tauri
           key: ${{ runner.os }}-tauri-tools-nsis-3.11-nsis-tauri-utils-0.5.3
@@ -247,22 +247,23 @@ jobs:
           Get-ChildItem $dir | ForEach-Object { $_.Name }
       # ── Microsoft Store: an unsigned MSIX off the binary this job just built ──────
       # knloop ADR-0305. The Store accepts MSIX for the "MSIX app" product type and
-      # re-signs it, so no code-signing certificate is needed. Built on EVERY run:
-      # the identity falls back to the development values when the MSSTORE_*
-      # repository VARIABLES are unset, and the step warns that Partner Center will
-      # reject such a package - it validates the identity it reserved. A release
-      # therefore always carries the artifact; nothing here skips.
-      - name: Build the Microsoft Store MSIX
+      # re-signs it, so no code-signing certificate is needed.
+      #
+      # Built only when the identity Partner Center reserved the name under is
+      # configured. A package carrying the development fallback identity is rejected
+      # AT UPLOAD, before certification, so building it unconditionally produced an
+      # artifact that could never ship plus a warning on every release. Missing
+      # identity is now a notice and a skip; set the variables (Settings -> Secrets
+      # and variables -> Actions -> Variables, knloop docs/windows-packaging.md
+      # section 7.2) and the artifact comes back on the next run.
+      - name: Is the Microsoft Store identity configured?
+        id: msix
         shell: pwsh
+        # Per-variable flags, not one combined boolean: the notice has to NAME the
+        # variable that is missing. A combined flag sent someone to Partner Center to
+        # read "PublisherDisplayName is knloop, the registered name is 影象限" when the
+        # build log could have said "MSSTORE_PUBLISHER_DISPLAY_NAME is not set".
         env:
-          MSSTORE_IDENTITY_NAME: ${{ vars.MSSTORE_IDENTITY_NAME || 'com.knloop.app' }}
-          MSSTORE_PUBLISHER: ${{ vars.MSSTORE_PUBLISHER || 'CN=knloop' }}
-          MSSTORE_PUBLISHER_DISPLAY_NAME: ${{ vars.MSSTORE_PUBLISHER_DISPLAY_NAME || 'knloop' }}
-          MSSTORE_DISPLAY_NAME: ${{ vars.MSSTORE_DISPLAY_NAME }}
-          # Per-variable flags, not one combined boolean: the warning has to NAME the
-          # variable that is missing. A combined flag sent someone to Partner Center to
-          # read "PublisherDisplayName is knloop, the registered name is 影象限" when the
-          # build log could have said "MSSTORE_PUBLISHER_DISPLAY_NAME is not set".
           MSSTORE_IDENTITY_NAME_SET: ${{ vars.MSSTORE_IDENTITY_NAME != '' }}
           MSSTORE_PUBLISHER_SET: ${{ vars.MSSTORE_PUBLISHER != '' }}
           MSSTORE_PUBLISHER_DISPLAY_NAME_SET: ${{ vars.MSSTORE_PUBLISHER_DISPLAY_NAME != '' }}
@@ -271,14 +272,28 @@ jobs:
           if ($env:MSSTORE_IDENTITY_NAME_SET -ne "true") { $missing += "MSSTORE_IDENTITY_NAME" }
           if ($env:MSSTORE_PUBLISHER_SET -ne "true") { $missing += "MSSTORE_PUBLISHER" }
           if ($env:MSSTORE_PUBLISHER_DISPLAY_NAME_SET -ne "true") { $missing += "MSSTORE_PUBLISHER_DISPLAY_NAME" }
+          if ($missing.Count -eq 0) {
+            "ready=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+            Write-Host "[msix] Microsoft Store identity is fully configured."
+            exit 0
+          }
+          "ready=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          Write-Host "::notice::Microsoft Store MSIX skipped: repository variable(s) not set: $($missing -join ', '). Such a package would carry the DEVELOPMENT identity, which Partner Center rejects at upload, before certification: Identity/@Name must be a reserved app name ('The name found in the package is not one of your reserved app names'), Identity/@Publisher must be the account's CN=<GUID>, and PublisherDisplayName must match the registered name character for character. Set them from Partner Center -> Product management -> Product Identity (knloop docs/windows-packaging.md, section 7.2)."
+
+      - name: Build the Microsoft Store MSIX
+        if: steps.msix.outputs.ready == 'true'
+        shell: pwsh
+        # No fallbacks here: the guard above only lets the step run once all three
+        # identity variables are set, so every package this builds is submittable.
+        env:
+          MSSTORE_IDENTITY_NAME: ${{ vars.MSSTORE_IDENTITY_NAME }}
+          MSSTORE_PUBLISHER: ${{ vars.MSSTORE_PUBLISHER }}
+          MSSTORE_PUBLISHER_DISPLAY_NAME: ${{ vars.MSSTORE_PUBLISHER_DISPLAY_NAME }}
+          MSSTORE_DISPLAY_NAME: ${{ vars.MSSTORE_DISPLAY_NAME }}
+        run: |
           Write-Host "[msix] Identity Name        = $env:MSSTORE_IDENTITY_NAME"
           Write-Host "[msix] Identity Publisher   = $env:MSSTORE_PUBLISHER"
           Write-Host "[msix] PublisherDisplayName = $env:MSSTORE_PUBLISHER_DISPLAY_NAME"
-          if ($missing.Count -gt 0) {
-            Write-Host "::warning::repository variable(s) not set: $($missing -join ', '). This MSIX carries the DEVELOPMENT fallback for them, so Partner Center rejects it at upload, before certification: Identity/@Name must be a reserved app name ('The name found in the package is not one of your reserved app names'), Identity/@Publisher must be the account's CN=<GUID>, and PublisherDisplayName must match the registered name character for character. Set them from Partner Center -> Product management -> Product Identity (knloop docs/windows-packaging.md, section 7.2)."
-          } else {
-            Write-Host "[msix] Microsoft Store identity is fully configured."
-          }
           $arguments = @{
             ReleaseVersion       = "${{ needs.version.outputs.version }}"
             IdentityName         = $env:MSSTORE_IDENTITY_NAME
@@ -291,7 +306,7 @@ jobs:
           }
           ./scripts/msix/build-msix.ps1 @arguments
 
-      - uses: actions/upload-artifact@v5
+      - uses: actions/upload-artifact@v7
         with:
           name: windows-bundles
           if-no-files-found: error
@@ -401,7 +416,7 @@ jobs:
         run: pnpm android:release -- --version "${{ needs.version.outputs.version }}"
 
       - if: steps.guard.outputs.ready == 'true'
-        uses: actions/upload-artifact@v5
+        uses: actions/upload-artifact@v7
         with:
           name: android-apk
           if-no-files-found: error
@@ -431,7 +446,7 @@ jobs:
           set -euo pipefail
           git -C Quick_Start archive --format=zip --prefix=Quick_Start/ -o "$PWD/Quick_Start.zip" HEAD
           unzip -l Quick_Start.zip
-      - uses: actions/upload-artifact@v5
+      - uses: actions/upload-artifact@v7
         with:
           name: template-zip
           if-no-files-found: error
@@ -460,7 +475,7 @@ jobs:
           ref: ${{ env.SOURCE_REF }}
           token: ${{ secrets.KNLOOP_READ_TOKEN }}
 
-      - uses: actions/download-artifact@v5
+      - uses: actions/download-artifact@v8
         with:
           name: linux-bundles
           path: linux-bundles
@@ -495,7 +510,7 @@ jobs:
     if: ${{ always() && needs.version.result == 'success' && needs.build-linux.result == 'success' && needs.build-windows.result == 'success' && (needs.build-android.result == 'success' || needs.build-android.result == 'skipped') && needs.build-template.result == 'success' }}
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/download-artifact@v5
+      - uses: actions/download-artifact@v8
         with: { path: artifacts }
 
       - name: Build latest.json
